@@ -1,0 +1,742 @@
+// =============================================================================
+// РЕКОМЕНДУЕМЫЙ ПОДХОД: Repository Pattern с типизированными обертками
+// =============================================================================
+
+#include <GyverDB.h>
+
+// Базовый интерфейс для всех хранилищ
+class IDataStorage {
+public:
+    virtual bool save() = 0;
+    virtual bool load() = 0;
+    virtual void reset() = 0;
+    virtual ~IDataStorage() = default;
+};
+
+// Единый менеджер базы данных (Singleton)
+class DatabaseManager {
+private:
+    static DatabaseManager* instance;
+    GyverDB db;
+    
+    DatabaseManager() : db(&EEPROM, 1000) {} // 1000 байт в EEPROM
+    
+public:
+    static DatabaseManager& getInstance() {
+        if (!instance) {
+            instance = new DatabaseManager();
+        }
+        return *instance;
+    }
+    
+    GyverDB& getDB() { return db; }
+    
+    bool saveAll() { return db.save(); }
+    bool loadAll() { return db.load(); }
+    void resetAll() { db.reset(); }
+};
+
+DatabaseManager* DatabaseManager::instance = nullptr;
+
+// =============================================================================
+// ТИПИЗИРОВАННЫЕ ХРАНИЛИЩА ДЛЯ РАЗНЫХ КАТЕГОРИЙ ДАННЫХ
+// =============================================================================
+
+// Настройки вентиляции
+class VentilationSettings : public IDataStorage {
+private:
+    GyverDB& db;
+    
+public:
+    VentilationSettings() : db(DatabaseManager::getInstance().getDB()) {}
+    
+    // Группированные методы доступа
+    struct FanSettings {
+        uint16_t minRPM;
+        uint16_t maxRPM;
+        uint8_t startupDelay;
+    };
+    
+    struct TemperatureSettings {
+        int16_t targetTemp;
+        int16_t hysteresis;
+        int16_t emergencyTemp;
+    };
+    
+    // Методы для работы с настройками вентиляторов
+    void setFanSettings(uint8_t fanId, const FanSettings& settings) {
+        String prefix = "fan" + String(fanId) + "_";
+        db[prefix + "minRPM"] = settings.minRPM;
+        db[prefix + "maxRPM"] = settings.maxRPM;
+        db[prefix + "delay"] = settings.startupDelay;
+    }
+    
+    FanSettings getFanSettings(uint8_t fanId) {
+        String prefix = "fan" + String(fanId) + "_";
+        return {
+            db[prefix + "minRPM"],
+            db[prefix + "maxRPM"],
+            db[prefix + "delay"]
+        };
+    }
+    
+    // Методы для температурных настроек
+    void setTemperatureSettings(const TemperatureSettings& settings) {
+        db["temp_target"] = settings.targetTemp;
+        db["temp_hyst"] = settings.hysteresis;
+        db["temp_emerg"] = settings.emergencyTemp;
+    }
+    
+    TemperatureSettings getTemperatureSettings() {
+        return {
+            db["temp_target"],
+            db["temp_hyst"],
+            db["temp_emerg"]
+        };
+    }
+    
+    // Реализация интерфейса
+    bool save() override { return db.save(); }
+    bool load() override { return db.load(); }
+    void reset() override {
+        // Сброс только настроек вентиляции
+        db.remove("fan*");
+        db.remove("temp_*");
+    }
+};
+
+// Регистры состояния системы
+class SystemRegisters : public IDataStorage {
+private:
+    GyverDB& db;
+    
+public:
+    SystemRegisters() : db(DatabaseManager::getInstance().getDB()) {}
+    
+    // Состояние системы
+    void setSystemStatus(uint16_t status) { db["sys_status"] = status; }
+    uint16_t getSystemStatus() { return db["sys_status"]; }
+    
+    void setErrorCode(uint16_t error) { db["error_code"] = error; }
+    uint16_t getErrorCode() { return db["error_code"]; }
+    
+    void setUptime(uint32_t uptime) { db["uptime"] = uptime; }
+    uint32_t getUptime() { return db["uptime"]; }
+    
+    // Текущие показания датчиков (для восстановления после перезагрузки)
+    void setSensorValue(const String& sensorName, float value) {
+        db["sensor_" + sensorName] = value;
+    }
+    
+    float getSensorValue(const String& sensorName) {
+        return db["sensor_" + sensorName];
+    }
+    
+    bool save() override { return db.save(); }
+    bool load() override { return db.load(); }
+    void reset() override {
+        db.remove("sys_*");
+        db.remove("error_*");
+        db.remove("sensor_*");
+        db.remove("uptime");
+    }
+};
+
+// Настройки сетевого подключения
+class NetworkSettings : public IDataStorage {
+private:
+    GyverDB& db;
+    
+public:
+    NetworkSettings() : db(DatabaseManager::getInstance().getDB()) {}
+    
+    void setConnectionType(uint8_t type) { db["net_type"] = type; } // 0-TCP, 1-RTU
+    uint8_t getConnectionType() { return db["net_type"]; }
+    
+    void setTcpSettings(const String& ip, uint16_t port) {
+        db["tcp_ip"] = ip;
+        db["tcp_port"] = port;
+    }
+    
+    void getTcpSettings(String& ip, uint16_t& port) {
+        ip = db["tcp_ip"].getString();
+        port = db["tcp_port"];
+    }
+    
+    void setRtuSettings(uint32_t baudrate, uint8_t slaveId) {
+        db["rtu_baud"] = baudrate;
+        db["rtu_id"] = slaveId;
+    }
+    
+    void getRtuSettings(uint32_t& baudrate, uint8_t& slaveId) {
+        baudrate = db["rtu_baud"];
+        slaveId = db["rtu_id"];
+    }
+    
+    bool save() override { return db.save(); }
+    bool load() override { return db.load(); }
+    void reset() override {
+        db.remove("net_*");
+        db.remove("tcp_*");
+        db.remove("rtu_*");
+    }
+};
+
+// =============================================================================
+// ФАСАД ДЛЯ УДОБНОГО ДОСТУПА КО ВСЕМ ХРАНИЛИЩАМ
+// =============================================================================
+
+class DataStorageManager {
+private:
+    VentilationSettings ventSettings;
+    SystemRegisters sysRegisters;
+    NetworkSettings netSettings;
+    
+public:
+    // Доступ к специализированным хранилищам
+    VentilationSettings& ventilation() { return ventSettings; }
+    SystemRegisters& system() { return sysRegisters; }
+    NetworkSettings& network() { return netSettings; }
+    
+    // Глобальные операции
+    bool saveAll() {
+        return DatabaseManager::getInstance().saveAll();
+    }
+    
+    bool loadAll() {
+        return DatabaseManager::getInstance().loadAll();
+    }
+    
+    void resetAll() {
+        ventSettings.reset();
+        sysRegisters.reset();
+        netSettings.reset();
+        DatabaseManager::getInstance().resetAll();
+    }
+    
+    void resetCategory(IDataStorage& category) {
+        category.reset();
+        saveAll();
+    }
+};
+
+// =============================================================================
+// ПРИМЕР ИСПОЛЬЗОВАНИЯ В КОНТРОЛЛЕРЕ ВЕНТИЛЯЦИИ
+// =============================================================================
+
+class VentilationController {
+private:
+    DataStorageManager storage;
+    
+public:
+    void initialize() {
+        // Загружаем настройки при старте
+        storage.loadAll();
+        
+        // Проверяем целостность настроек
+        auto tempSettings = storage.ventilation().getTemperatureSettings();
+        if (tempSettings.targetTemp == 0) {
+            // Устанавливаем настройки по умолчанию
+            setDefaultSettings();
+            storage.saveAll();
+        }
+    }
+    
+    void setDefaultSettings() {
+        // Настройки температуры по умолчанию
+        VentilationSettings::TemperatureSettings tempDefaults = {
+            .targetTemp = 2200,      // 22.0°C
+            .hysteresis = 50,        // 0.5°C
+            .emergencyTemp = 3500    // 35.0°C
+        };
+        storage.ventilation().setTemperatureSettings(tempDefaults);
+        
+        // Настройки вентилятора по умолчанию
+        VentilationSettings::FanSettings fanDefaults = {
+            .minRPM = 500,
+            .maxRPM = 2000,
+            .startupDelay = 5
+        };
+        storage.ventilation().setFanSettings(0, fanDefaults);
+        
+        // Сетевые настройки по умолчанию
+        storage.network().setConnectionType(1); // RTU по умолчанию
+        storage.network().setRtuSettings(9600, 1);
+    }
+    
+    void processModbusCommand(uint16_t address, uint16_t value) {
+        switch(address) {
+            case 100: // Целевая температура
+                {
+                    auto settings = storage.ventilation().getTemperatureSettings();
+                    settings.targetTemp = value;
+                    storage.ventilation().setTemperatureSettings(settings);
+                    storage.saveAll(); // Сохраняем важные настройки сразу
+                }
+                break;
+                
+            case 200: // Статус системы
+                storage.system().setSystemStatus(value);
+                // Статус можно не сохранять сразу
+                break;
+        }
+    }
+    
+    void periodicSave() {
+        // Периодическое сохранение менее критичных данных
+        static uint32_t lastSave = 0;
+        if (millis() - lastSave > 60000) { // раз в минуту
+            storage.system().setUptime(millis());
+            storage.saveAll();
+            lastSave = millis();
+        }
+    }
+};
+
+// =============================================================================
+// АЛЬТЕРНАТИВНЫЙ ПОДХОД: Простая обертка (если нужна максимальная простота)
+// =============================================================================
+
+class SimpleDBWrapper {
+private:
+    GyverDB db;
+    
+public:
+    SimpleDBWrapper() : db(&EEPROM, 1000) {}
+    
+    // Прямое отзеркаливание методов DB с добавлением семантики
+    template<typename T>
+    void setVentilationParam(const String& param, T value) {
+        db["vent_" + param] = value;
+    }
+    
+    template<typename T>
+    T getVentilationParam(const String& param) {
+        return db["vent_" + param];
+    }
+    
+    template<typename T>
+    void setSystemParam(const String& param, T value) {
+        db["sys_" + param] = value;
+    }
+    
+    template<typename T>
+    T getSystemParam(const String& param) {
+        return db["sys_" + param];
+    }
+    
+    // Остальные методы DB
+    bool save() { return db.save(); }
+    bool load() { return db.load(); }
+    void reset() { db.reset(); }
+    void remove(const String& key) { db.remove(key); }
+};
+
+// =============================================================================
+// ЕДИНОЕ ХРАНИЛИЩЕ ДЛЯ ВСЕХ ДАННЫХ (Modbus + Web + Настройки)
+// =============================================================================
+
+#include <GyverDB.h>
+#include <map>
+
+// Типы данных в системе
+enum DataType {
+    HOLDING_REG,    // Modbus holding регистры
+    INPUT_REG,      // Modbus input регистры  
+    WEB_SETTING,    // Настройки из web интерфейса
+    SYSTEM_DATA     // Системные данные
+};
+
+// Метаинформация о параметре
+struct ParamInfo {
+    DataType type;
+    bool persistent;    // Сохранять в EEPROM?
+    bool realtime;      // Обновлять в реальном времени?
+    String description;
+};
+
+// Единый класс хранилища
+class UnifiedStorage {
+private:
+    GyverDB db;
+    std::map<String, ParamInfo> paramMap;
+    
+    // Кэш для быстрого доступа к Modbus регистрам
+    std::map<uint16_t, String> holdingRegMap;   // address -> key
+    std::map<uint16_t, String> inputRegMap;     // address -> key
+    
+public:
+    UnifiedStorage() : db(&EEPROM, 2048) {
+        initializeParameterMap();
+    }
+    
+    // =================================================================
+    // ИНИЦИАЛИЗАЦИЯ КАРТЫ ПАРАМЕТРОВ
+    // =================================================================
+    void initializeParameterMap() {
+        // Modbus Holding регистры (чтение/запись)
+        addParam("target_temp", 40001, HOLDING_REG, true, false, "Целевая температура x100");
+        addParam("fan1_speed", 40002, HOLDING_REG, false, true, "Скорость вентилятора 1");
+        addParam("fan2_speed", 40003, HOLDING_REG, false, true, "Скорость вентилятора 2");
+        addParam("mode", 40004, HOLDING_REG, true, false, "Режим работы");
+        addParam("hysteresis", 40005, HOLDING_REG, true, false, "Гистерезис x100");
+        
+        // Modbus Input регистры (только чтение)
+        addParam("current_temp", 30001, INPUT_REG, false, true, "Текущая температура x100");
+        addParam("humidity", 30002, INPUT_REG, false, true, "Влажность x10");
+        addParam("system_status", 30003, INPUT_REG, false, true, "Статус системы");
+        addParam("error_code", 30004, INPUT_REG, true, false, "Код ошибки");
+        
+        // Web настройки (не привязаны к Modbus адресам)
+        addParam("wifi_ssid", 0, WEB_SETTING, true, false, "SSID WiFi сети");
+        addParam("wifi_pass", 0, WEB_SETTING, true, false, "Пароль WiFi");
+        addParam("device_name", 0, WEB_SETTING, true, false, "Имя устройства");
+        addParam("tcp_port", 0, WEB_SETTING, true, false, "TCP порт");
+        addParam("modbus_id", 0, WEB_SETTING, true, false, "Modbus slave ID");
+        
+        // Системные данные
+        addParam("uptime", 0, SYSTEM_DATA, false, false, "Время работы");
+        addParam("reset_count", 0, SYSTEM_DATA, true, false, "Счетчик перезагрузок");
+    }
+    
+    void addParam(const String& key, uint16_t modbusAddr, DataType type, 
+                  bool persistent, bool realtime, const String& desc) {
+        paramMap[key] = {type, persistent, realtime, desc};
+        
+        // Создаем карту для быстрого Modbus доступа
+        if (modbusAddr > 0) {
+            if (type == HOLDING_REG) {
+                holdingRegMap[modbusAddr] = key;
+            } else if (type == INPUT_REG) {
+                inputRegMap[modbusAddr] = key;
+            }
+        }
+    }
+    
+    // =================================================================
+    // УНИВЕРСАЛЬНЫЕ МЕТОДЫ ДОСТУПА К ДАННЫМ
+    // =================================================================
+    
+    // Установка значения (универсальная)
+    template<typename T>
+    bool setValue(const String& key, T value) {
+        if (paramMap.find(key) == paramMap.end()) {
+            return false; // Параметр не найден
+        }
+        
+        db[key] = value;
+        
+        // Автосохранение для persistent параметров
+        if (paramMap[key].persistent) {
+            return db.save();
+        }
+        return true;
+    }
+    
+    // Получение значения (универсальное)
+    template<typename T>
+    T getValue(const String& key, T defaultValue = T{}) {
+        if (paramMap.find(key) != paramMap.end()) {
+            return db[key];
+        }
+        return defaultValue;
+    }
+    
+    // =================================================================
+    // MODBUS ИНТЕРФЕЙС
+    // =================================================================
+    
+    // Чтение Holding регистра
+    uint16_t readHoldingRegister(uint16_t address) {
+        auto it = holdingRegMap.find(address);
+        if (it != holdingRegMap.end()) {
+            return db[it->second];
+        }
+        return 0; // Регистр не найден
+    }
+    
+    // Запись Holding регистра
+    bool writeHoldingRegister(uint16_t address, uint16_t value) {
+        auto it = holdingRegMap.find(address);
+        if (it != holdingRegMap.end()) {
+            return setValue(it->second, value);
+        }
+        return false;
+    }
+    
+    // Чтение Input регистра
+    uint16_t readInputRegister(uint16_t address) {
+        auto it = inputRegMap.find(address);
+        if (it != inputRegMap.end()) {
+            return db[it->second];
+        }
+        return 0;
+    }
+    
+    // Массовое чтение регистров
+    bool readMultipleHolding(uint16_t startAddr, uint16_t count, uint16_t* data) {
+        for (uint16_t i = 0; i < count; i++) {
+            data[i] = readHoldingRegister(startAddr + i);
+        }
+        return true;
+    }
+    
+    bool readMultipleInput(uint16_t startAddr, uint16_t count, uint16_t* data) {
+        for (uint16_t i = 0; i < count; i++) {
+            data[i] = readInputRegister(startAddr + i);
+        }
+        return true;
+    }
+    
+    // =================================================================
+    // WEB ИНТЕРФЕЙС
+    // =================================================================
+    
+    // Получение JSON со всеми web настройками
+    String getWebSettingsJson() {
+        String json = "{";
+        bool first = true;
+        
+        for (auto& param : paramMap) {
+            if (param.second.type == WEB_SETTING) {
+                if (!first) json += ",";
+                json += "\"" + param.first + "\":";
+                
+                // Определяем тип значения
+                String value = db[param.first].getString();
+                if (value.length() == 0) {
+                    json += "null";
+                } else if (isNumeric(value)) {
+                    json += value;
+                } else {
+                    json += "\"" + value + "\"";
+                }
+                first = false;
+            }
+        }
+        json += "}";
+        return json;
+    }
+    
+    // Обновление настроек из JSON
+    bool updateFromJson(const String& jsonStr) {
+        // Простой парсер JSON для базовых случаев
+        // В реальном проекте используйте ArduinoJson
+        
+        // Здесь должен быть код парсинга JSON и обновления параметров
+        // Пример:
+        // if (jsonStr.indexOf("target_temp") > 0) {
+        //     int value = extractJsonValue(jsonStr, "target_temp");
+        //     setValue("target_temp", value);
+        // }
+        
+        return saveSettings();
+    }
+    
+    // =================================================================
+    // СИСТЕМНЫЕ МЕТОДЫ
+    // =================================================================
+    
+    // Инициализация (загрузка из EEPROM)
+    bool initialize() {
+        bool loaded = db.load();
+        
+        // Устанавливаем значения по умолчанию для новых параметров
+        setDefaults();
+        
+        return loaded;
+    }
+    
+    void setDefaults() {
+        // Проверяем и устанавливаем значения по умолчанию
+        if (getValue<int>("target_temp") == 0) {
+            setValue("target_temp", 2200); // 22.0°C
+        }
+        if (getValue<int>("hysteresis") == 0) {
+            setValue("hysteresis", 50); // 0.5°C
+        }
+        if (getValue<String>("device_name") == "") {
+            setValue("device_name", String("VentController_001"));
+        }
+        if (getValue<int>("tcp_port") == 0) {
+            setValue("tcp_port", 502);
+        }
+        if (getValue<int>("modbus_id") == 0) {
+            setValue("modbus_id", 1);
+        }
+    }
+    
+    // Сохранение всех persistent параметров
+    bool saveSettings() {
+        return db.save();
+    }
+    
+    // Сохранение только системных данных
+    void saveSystemData() {
+        setValue("uptime", millis());
+        setValue("reset_count", getValue<int>("reset_count") + 1);
+    }
+    
+    // Получение информации о параметре
+    ParamInfo getParamInfo(const String& key) {
+        auto it = paramMap.find(key);
+        if (it != paramMap.end()) {
+            return it->second;
+        }
+        return {SYSTEM_DATA, false, false, "Unknown parameter"};
+    }
+    
+    // Список всех параметров определенного типа
+    std::vector<String> getParametersByType(DataType type) {
+        std::vector<String> result;
+        for (auto& param : paramMap) {
+            if (param.second.type == type) {
+                result.push_back(param.first);
+            }
+        }
+        return result;
+    }
+    
+    // Отладочная информация
+    String getDebugInfo() {
+        String info = "=== Storage Debug Info ===\n";
+        info += "Total parameters: " + String(paramMap.size()) + "\n";
+        info += "Holding registers: " + String(holdingRegMap.size()) + "\n";
+        info += "Input registers: " + String(inputRegMap.size()) + "\n";
+        info += "EEPROM usage: " + String(db.size()) + " bytes\n";
+        
+        info += "\n--- Parameters ---\n";
+        for (auto& param : paramMap) {
+            info += param.first + " = " + db[param.first].getString();
+            info += " (" + param.second.description + ")\n";
+        }
+        
+        return info;
+    }
+    
+private:
+    bool isNumeric(const String& str) {
+        for (char c : str) {
+            if (!isdigit(c) && c != '.' && c != '-') return false;
+        }
+        return true;
+    }
+};
+
+// =============================================================================
+// ПРИМЕР ИСПОЛЬЗОВАНИЯ В КОНТРОЛЛЕРЕ ВЕНТИЛЯЦИИ
+// =============================================================================
+
+class VentilationController {
+private:
+    UnifiedStorage storage;
+    
+public:
+    void setup() {
+        // Инициализация хранилища
+        storage.initialize();
+        
+        Serial.println("Контроллер запущен");
+        Serial.println(storage.getDebugInfo());
+    }
+    
+    void loop() {
+        // Обновляем реалтайм данные
+        updateSensors();
+        
+        // Логика управления вентиляцией
+        controlVentilation();
+        
+        // Периодическое сохранение системных данных
+        static uint32_t lastSave = 0;
+        if (millis() - lastSave > 60000) { // раз в минуту
+            storage.saveSystemData();
+            lastSave = millis();
+        }
+    }
+    
+    void updateSensors() {
+        // Читаем датчики и обновляем Input регистры
+        float temp = readTemperatureSensor();
+        float humidity = readHumiditySensor();
+        
+        storage.setValue("current_temp", (int)(temp * 100));  // Modbus 30001
+        storage.setValue("humidity", (int)(humidity * 10));   // Modbus 30002
+        storage.setValue("system_status", getSystemStatus()); // Modbus 30003
+    }
+    
+    void controlVentilation() {
+        // Получаем настройки
+        int targetTemp = storage.getValue<int>("target_temp");     // Modbus 40001
+        int currentTemp = storage.getValue<int>("current_temp");   // Modbus 30001
+        int hysteresis = storage.getValue<int>("hysteresis");      // Modbus 40005
+        
+        // Логика управления
+        if (currentTemp > targetTemp + hysteresis) {
+            storage.setValue("fan1_speed", 80);  // Modbus 40002
+            storage.setValue("fan2_speed", 80);  // Modbus 40003
+        } else if (currentTemp < targetTemp - hysteresis) {
+            storage.setValue("fan1_speed", 20);  // Modbus 40002
+            storage.setValue("fan2_speed", 20);  // Modbus 40003
+        }
+    }
+    
+    // Обработчик Modbus команд
+    void handleModbusRequest(uint8_t function, uint16_t address, uint16_t value) {
+        switch(function) {
+            case 3: // Read Holding Registers
+                // Ответ будет через storage.readHoldingRegister(address)
+                break;
+                
+            case 4: // Read Input Registers  
+                // Ответ будет через storage.readInputRegister(address)
+                break;
+                
+            case 6: // Write Single Holding Register
+                if (storage.writeHoldingRegister(address, value)) {
+                    Serial.println("Modbus: Записан регистр " + String(address) + " = " + String(value));
+                }
+                break;
+        }
+    }
+    
+    // Обработчик HTTP запросов от web интерфейса
+    void handleWebRequest(const String& path, const String& body) {
+        if (path == "/api/settings") {
+            // Возвращаем текущие настройки
+            String response = storage.getWebSettingsJson();
+            sendHttpResponse(response);
+            
+        } else if (path == "/api/update") {
+            // Обновляем настройки из JSON
+            if (storage.updateFromJson(body)) {
+                sendHttpResponse("{\"status\":\"ok\"}");
+            } else {
+                sendHttpResponse("{\"status\":\"error\"}");
+            }
+        }
+    }
+    
+    // Вспомогательные методы (заглушки)
+    float readTemperatureSensor() { return 23.5; }
+    float readHumiditySensor() { return 45.2; }
+    uint16_t getSystemStatus() { return 0x0001; }
+    void sendHttpResponse(const String& response) { /* HTTP response */ }
+};
+
+// =============================================================================
+// ГЛОБАЛЬНЫЙ ЭКЗЕМПЛЯР
+// =============================================================================
+
+UnifiedStorage globalStorage; // Единый экземпляр для всей системы
+
+// Быстрый доступ через глобальные функции (опционально)
+template<typename T>
+T getParam(const String& key, T defaultValue = T{}) {
+    return globalStorage.getValue(key, defaultValue);
+}
+
+template<typename T>
+bool setParam(const String& key, T value) {
+    return globalStorage.setValue(key, value);
+}
