@@ -53,7 +53,7 @@ void NetManager::begin()
         Serial.println("WiFi STA disabled or credentials not set");
         wifiReady = false;
     }
-wifiSecure.setInsecure();
+    wifiSecure.setInsecure();
     // Ethernet
     esp_read_mac(mac_eth, ESP_MAC_ETH);
     SPI.begin();

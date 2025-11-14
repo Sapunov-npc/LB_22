@@ -3,12 +3,15 @@
 #include "port_manager\pca_9685_expander.h" ///< Digital and analog outputs
 #include "port_manager\pcf_8574_expander.h" ///< Digital inputs
 #include <Adafruit_ADS1X15.h>
+#include <Adafruit_MCP4728.h>
 // #include "logger.h"
 
 #define PCF_ADDR_DI0_DI7 0x23   // scheme 17-21
 #define PCF_ADDR_DI8_DI15 0x21  // scheme 1-8
 #define PCF_ADDR_DI16_DI21 0x22 // scheme 9-14
 #define PCA_ADDR 0x40           // outputs
+#define ADS_AI_ADDR 0x48        // ads for ai
+#define ADS_RTD_ADDR 0x49       // ads for rtd's
 
 constexpr float Rtop = 62000.0f;          // Ом
 constexpr float Rbot = 20000.0f;          // Ом
@@ -26,6 +29,8 @@ private:
     PCF8574Expander pca1;
     PCF8574Expander pca2;
     Adafruit_ADS1115 ads;
+    Adafruit_ADS1115 ads_rtd;
+    Adafruit_MCP4728 mcp_ao3_4;
 
 public:
     PortManager() : outputs(PCA_ADDR) {};
@@ -80,28 +85,44 @@ public:
         AO2,
         AO3
     };
+    enum RTDs
+    {
+        RTD1,
+        RTD2,
+        RTD3,
+        RTD4
+    };
 
     bool init()
     {
+        // I2CLock lock;
         bool outIni = outputs.initialize();
         bool inIni0 = pca0.initialize(PCF_ADDR_DI0_DI7);
         bool inIni1 = pca1.initialize(PCF_ADDR_DI8_DI15);
         bool inIni2 = pca2.initialize(PCF_ADDR_DI16_DI21);
-        bool ADS = ads.begin(0x48, &Wire);
-        ads.setGain(GAIN_ONE); // ±2.048 В, LSB ≈ 62.5 µВ
+        bool outIni2 = mcp_ao3_4.begin();
+        bool ADS = ads.begin(ADS_AI_ADDR, &Wire);
+        ads.setGain(GAIN_ONE);
         ads.setDataRate(RATE_ADS1115_250SPS);
-        return outIni && inIni0 && inIni1 && inIni2 && ADS;
+
+        bool Ads_rtd = ads_rtd.begin(ADS_RTD_ADDR, &Wire);
+        ads_rtd.setGain(GAIN_TWO);
+
+        return outIni && inIni0 && inIni1 && inIni2 && ADS && Ads_rtd && outIni2;
     }
 
     void output(uint8_t pin, bool state)
     {
+        I2CLock lock;
         outputs.writePin(pin, state);
     }
 
     void outputAnalog(AnalogOutput ao, float voltage)
     {
+        // I2CLock lock;
         // outputs.writeAnalogPin(pin, value);
         uint16_t code = voltageToCode(voltage);
+        uint16_t code2 = voltageToCode_MCP4728(voltage);
 
         switch (ao)
         {
@@ -112,15 +133,19 @@ public:
             outputs.writeAnalogPin(9, code); // пин PCA9685
             break;
         case AnalogOutput::AO2:
+            mcp_ao3_4.setChannelValue(MCP4728_CHANNEL_A, code2);
+
+            break;
         case AnalogOutput::AO3:
-            // TODO: реализация DAC по I2C
-            Serial.println("DAC outputs not implemented yet!");
+            mcp_ao3_4.setChannelValue(MCP4728_CHANNEL_B, code2);
+
             break;
         }
     }
 
     bool readDI(DigitalInput di)
     {
+        // I2CLock lock;
         uint8_t chipIndex = di / 8; // определяем чип
         uint8_t channel = di % 8;   // номер пина внутри чипа
 
@@ -139,6 +164,7 @@ public:
 
     float inputAnalog(AnalogInput ai)
     {
+        //  I2CLock lock;
         int16_t raw = ads.readADC_SingleEnded(ai); // AIN0
         Serial.println(raw);
         float v_adc = ads.computeVolts(raw); // В на ножке АЦП
@@ -146,10 +172,16 @@ public:
         float v_in = v_adc * K;
         return v_in;
     }
+    float rtdVoltageRead(RTDs rtd_num)
+    {
+        // I2CLock lock;
+        uint16_t adc = ads_rtd.readADC_SingleEnded(rtd_num);
+        return adc * 2.048 / 32768.0;
+    }
 
     uint16_t voltageToCode(float Vtarget)
     {
-        
+        // I2CLock lock;
         if (Vtarget >= 10.7f)
             return 4095; // верхняя полка
 
@@ -168,4 +200,35 @@ public:
 
         return (uint16_t)code;
     }
+uint16_t voltageToCode_MCP4728(float Vtarget)
+{
+    const float R1 = 9100.0f;
+    const float R2 = 20000.0f;
+    const float VDD = 3.3f;
+    
+    // Расчет коэффициента усиления неинвертирующего усилителя
+    // Vout = Vdac * (1 + R2/R1)
+    const float gain = 1.0f + (R2 / R1);
+    
+    // Максимальное выходное напряжение
+    const float VoutMax = VDD * gain;
+    if (Vtarget >= VoutMax)
+        return 4095;
+    
+    // Обратный расчет: какое напряжение нужно на DAC
+    float Vdac = Vtarget / gain;
+    if (Vdac < 0)
+        Vdac = 0;
+    if (Vdac > VDD)
+        Vdac = VDD;
+    
+    // Преобразование в код DAC
+    int code = (int)lround((Vdac / VDD) * 4095.0f);
+    if (code < 0)
+        code = 0;
+    if (code > 4095)
+        code = 4095;
+    
+    return (uint16_t)code;
+}
 };

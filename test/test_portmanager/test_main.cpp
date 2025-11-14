@@ -4,11 +4,13 @@
 #include "storage/data_manager.h"
 #include "rtu/modbus_rtu.h"
 #include "net/net_manager.h"
+#include "rtd/rtd.h"
 
 PortManager pm;
 DataManager dm;
 ModbusRtu rtu(&dm);
 NetManager netManager;
+RtdTemperatureSensor rtd(&pm);
 
 //  простой отсчёт в Serial
 void countdown(int seconds)
@@ -896,7 +898,28 @@ void test_get_ethernet_client_secure()
     
     Serial.println("✓ Ethernet secure client getter works");
 }
-
+ void test_rtds(){
+    Serial.println("Testing rtds..");
+    float temp=rtd.read(RtdTemperatureSensor::RtdChannel::Channel1);
+    Serial.println(temp);
+    TEST_ASSERT_FLOAT_WITHIN(2.0,23.9, temp);
+    Serial.println("Please insert next rtd.. wait 5 sec....");
+    delay(5000);
+    temp=rtd.read(RtdTemperatureSensor::RtdChannel::Channel2);
+    Serial.println(temp);
+    TEST_ASSERT_FLOAT_WITHIN(2.0,23.9, temp);
+    Serial.println("Please insert next rtd.. wait 5 sec....");
+    delay(5000);
+    temp=rtd.read(RtdTemperatureSensor::RtdChannel::Channel3);
+    Serial.println(temp);
+    TEST_ASSERT_FLOAT_WITHIN(2.0,23.9, temp);
+    Serial.println("Please insert next rtd.. wait 5 sec....");
+    delay(5000);
+    temp=rtd.read(RtdTemperatureSensor::RtdChannel::Channel4);
+    Serial.println(temp);
+    TEST_ASSERT_FLOAT_WITHIN(2.0,23.9, temp);
+    Serial.println("Please insert next rtd.. wait 5 sec....");
+ }
 
 // 
 void setup()
@@ -908,10 +931,11 @@ void setup()
     pm.init();
     dm.initialize();
     rtu.init();
+    
     // Note: netManager.begin() will be called in the first test
     
     UNITY_BEGIN();
-    
+    #ifdef TEST_NETWORK
     // NetManager Tests - Currently Active
     RUN_TEST(test_netmanager_initialization);
     RUN_TEST(test_netmanager_sta_credentials);
@@ -957,7 +981,8 @@ void setup()
     RUN_TEST(test_get_wifi_client_secure);
     RUN_TEST(test_get_ethernet_client);
     RUN_TEST(test_get_ethernet_client_secure);
-    
+    #endif
+    RUN_TEST(test_rtds);
     // Commented out old tests
     /*
     // RUN_TEST(test_modbus_configuration);

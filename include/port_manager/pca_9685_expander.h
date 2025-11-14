@@ -1,5 +1,5 @@
 #pragma once
-
+#include "utilites/i2c_lock.h"
 #include <Adafruit_PWMServoDriver.h>
 
 /**
@@ -16,10 +16,11 @@ public:
 
     bool initialize()
     {
+        I2CLock lock;
         if (pwm.begin())
         {
             pwm.setOutputMode(true); // Disable inversion
-            pwm.setPWMFreq(222); // PWM frequency
+            pwm.setPWMFreq(1000); // PWM frequency
             return true;
         }
         else
@@ -30,6 +31,7 @@ public:
 
     void writePin(uint8_t pin, bool state)
     {
+        //I2CLock lock;
         if(state){
                 pwm.setPWM(pin,4096,0);
         }else{
@@ -39,6 +41,7 @@ public:
     }
     void writeAnalogPin(uint8_t pin, uint16_t value)
     {
+        I2CLock lock;
             pwm.setPin(pin, value);
     }
 

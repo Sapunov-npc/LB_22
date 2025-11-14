@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Adafruit_PCF8574.h> 
+#include "utilites/i2c_lock.h"
 
 /**
  * @brief PCF8574Expander is Digital input signals
@@ -14,6 +15,7 @@ class PCF8574Expander{
     PCF8574Expander(){};
 
     bool initialize(uint8_t address){
+        I2CLock lock;
         if(pcf.begin(address,&Wire)){
             return true;
         }else{
@@ -23,10 +25,12 @@ class PCF8574Expander{
 
   
     bool readPin(uint8_t pin){
+        I2CLock lock;
         return pcf.digitalRead(pin)!=HIGH;
     }
 //
     uint16_t readAnalogPin(uint8_t pin){
+        I2CLock lock;
         return analogRead(pin);        
     };
 
