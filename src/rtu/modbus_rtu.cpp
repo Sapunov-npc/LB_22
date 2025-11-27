@@ -22,22 +22,23 @@ bool ModbusRtu::init()
 
 void ModbusRtu::writeRegister(uint16_t address, uint16_t value)
 {
-    d_base->writeRegister(address, value);
+   //d_base->writeRegister(address, value);
+   d_base->
 }
 
 void ModbusRtu::writeRegisters(uint16_t startAddress, const uint16_t *values, uint16_t count)
 {
-    d_base->writeRegisters(startAddress, values, count);
+   // d_base->writeRegisters(startAddress, values, count);
 }
 
 uint16_t ModbusRtu::readRegister(uint16_t address)
 {
-    return d_base->readRegister(address);
+    //return d_base->readRegister(address);
 }
 
 void ModbusRtu::readRegisters(uint16_t startAddress, uint16_t *values, uint16_t count)
 {
-    d_base->readRegisters(startAddress,values,count);
+   // d_base->readRegisters(startAddress,values,count);
 }
 
 void ModbusRtu::setBaudRate(unsigned long rtuSpeed)
@@ -70,7 +71,7 @@ void ModbusRtu::poll()
 //private method callback function
 uint16_t ModbusRtu::cbWrite(TRegister *reg, uint16_t val)
 {
-    if (d_base->getValue(String(reg->address.address)).toInt() != val)
-        d_base->setValue(String(reg->address.address), String(val));
+    // if (d_base->getValue(String(reg->address.address)).toInt() != val)
+    //     d_base->setValue(String(reg->address.address), String(val));
     return val;
 }
